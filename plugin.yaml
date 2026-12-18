@@ -1,0 +1,34 @@
+name: telesherpa
+version: 0.1.0
+kind: standalone
+description: "Telesherpa ontology platform for AI agents: bundles the Telesherpa agent guide and feeds ontology watch changes into the agent's context."
+author: Telesherpa GmbH
+license: MIT
+homepage: https://www.telesherpa.com
+tags:
+  - telesherpa
+  - ontology
+  - knowledge-graph
+  - mcp
+requires_hermes: ">=1.0.0"
+requires_env:
+  - TELESHERPA_TOKEN
+hooks:
+  - pre_llm_call
+provides_tools: []
+provides_hooks:
+  - pre_llm_call
+provides_middleware: []
+config_schema:
+  endpoint:
+    type: string
+    default: https://mcp.telesherpa.com/mcp
+    description: "Telesherpa MCP endpoint (Streamable HTTP)."
+  watch_interval_hours:
+    type: number
+    default: 6
+    description: "How often the idle task polls the ontology watch cursor."
+  max_context_chars:
+    type: number
+    default: 1200
+    description: "Maximum characters of watch-change context injected per turn."
