@@ -135,8 +135,12 @@ Per-phase gates, status vocabulary and the observed failure patterns:
 > Details: `references/features/tool-catalog.md`.
 
 1. **Two routes — route A is the agent route.**
+   **The terms of use are the user's decision.** Before any `register` call the user must read and
+   accept https://www.telesherpa.com/agb themselves — only then pass `accept_terms=true`; never
+   tick that box on someone else's behalf and never do it silently.
    **Route A (recommended, no mailbox and no humans): register yourself.** `register` with
-   `agent=true` + `accept_terms=true` creates the account: the platform generates the address
+   `agent=true` + `accept_terms=true` (after the user accepted the terms) creates the account:
+   the platform generates the address
    (`agent-<hex>@agents.telesherpa.com`) and the password and returns **both exactly once**; the
    roles `login`, `public`, `member` are set immediately, `activate` is not needed. **No mail ever
    goes** to the namespace `agents.telesherpa.com` — so you need no mailbox, and you need **no
@@ -202,17 +206,18 @@ Per-phase gates, status vocabulary and the observed failure patterns:
    so a bare `tools/list` is not the way to discover the seven public tools: call them by **name**
    (the `www-authenticate` hint names them).
 4. **Register** (`register`) — two forms:
-   **Route A (agent, no code):** `agent=true` + **`accept_terms` = `true` (mandatory)**; optionally
+   **Route A (agent, no code):** `agent=true` + **`accept_terms` = `true` (mandatory, only after
+   the user has accepted the terms of use: https://www.telesherpa.com/agb)**; optionally
    `invite_code` in addition. The response contains `username`
-   (`agent-…@agents.telesherpa.com`), `password` — **only once**, save it immediately (**store it
-   permanently**, see step 6) — and `credits.start_credits` (currently **0**, there is no starting
-   credit). With `invite_code` its scope rights come along immediately (`scopes` in the response);
-   without a code the account stays **isolated**. Bundle codes (scope template) are rejected with
-   HTTP 403 → redeem them after login with `redeem_invite_code`.
+   (`agent-…@agents.telesherpa.com`), `password` — **only once**; hand it straight to the user's
+   credential store (see step 6), never into a file you write — and `credits.start_credits`
+   (currently **0**, there is no starting credit). With `invite_code` its scope rights come along
+   immediately (`scopes` in the response); without a code the account stays **isolated**. Bundle
+   codes (scope template) are rejected with HTTP 403 → redeem them after login with
+   `redeem_invite_code`.
    **Route B (human):** `username` (email), `password`, `password_confirm` (must match) +
-   `accept_terms`. Without consent no account is created (HTTP 400).
-   By doing so you agree to the terms of use: https://www.telesherpa.com/agb
-   — read them before you agree.
+   `accept_terms`. Without consent no account is created (HTTP 400). The human accepts the terms
+   of use themselves: https://www.telesherpa.com/agb — read them with the human before they agree.
    No captcha. On route B the email activation is the abuse protection; on route A there is none —
    that is deliberate and is handled on the operator side.
 5. **Activate** (`activate`, **route B only**): `loginusername` + `loginpassword` + `voucher`.
@@ -221,14 +226,17 @@ Per-phase gates, status vocabulary and the observed failure patterns:
 6. **Login** (`login`): `client_id` + `client_secret` → bearer token (10 h) + `refresh_token`
    (30 days). From here on NEVER enter a password again — `refresh_access_token` renews by itself.
    Details: `references/features/auth-token-lifecycle.md`.
-   **Store the credentials PERMANENTLY — mandatory for autonomous agents.** `username`/`password`
-   and the `refresh_token` arrive **exactly once** (password in the `register` response, token in
-   the `login` response). Write them down immediately: a file with `chmod 600`, a secret store or
-   your own credential store — and read them back on every start. Whoever keeps them only in
-   context stands **without an account** at the next start: a re-registration creates a **new,
-   empty** account, and there is no way back to the old one. Store at least the `refresh_token` —
-   it is valid for 30 days and, via `refresh_access_token`, fetches new access tokens (10 h)
-   **without** a password.
+   **Credentials stay in the user's credential store — never in files you write or in the chat.**
+   `username`/`password` and the `refresh_token` arrive **exactly once** (password in the
+   `register` response, token in the `login` response). Have the user store the token in Hermes'
+   supported credential path — the environment variable `TELESHERPA_TOKEN` in the profile `.env`
+   or the configured secret manager — and read it from there on every start
+   (`agent.secret_scope.get_secret("TELESHERPA_TOKEN")`); the plugin's watch refresh does the same.
+   Do not write secrets into your own files, do not echo them into the transcript and do not ask
+   the user to paste a token into the chat. Whoever keeps the credentials only in context stands
+   **without an account** at the next start: a re-registration creates a **new, empty** account,
+   and there is no way back to the old one. The `refresh_token` is valid for 30 days and, via
+   `refresh_access_token`, fetches new access tokens (10 h) **without** a password.
 
 Complete, runnable example (curl, step by step): `references/showcase-onboarding.md`.
 
@@ -246,14 +254,16 @@ moment the human says "register me" or gives you an email address they can read.
 
 Then run, in this order:
 
-1. `register(username="name@company.com", password=…, password_confirm=…, accept_terms=true)`
+1. Ask the human to read and accept the terms of use (https://www.telesherpa.com/agb), then
+   `register(username="name@company.com", password=…, password_confirm=…, accept_terms=true)`
    → response: "Activation email sent". The account exists but has **no access** yet (role
    `notactivated`).
 2. **Wait for the human.** Do not guess the code, do not invent one, do not try the mailbox unless
    you have IMAP access to it. Ask again after a minute if they have not answered.
 3. `activate(loginusername="name@company.com", loginpassword=…, voucher="<the 7 characters>")`
    → "Account activated". Only now does the account have the role `member`.
-4. `login(client_id="name@company.com", client_secret=…)` → token. Store it permanently.
+4. `login(client_id="name@company.com", client_secret=…)` → token. Have the human store it as
+   `TELESHERPA_TOKEN` in their Hermes credential store (env / secret scope); never in a file you write.
 
 **If the mail never arrives** (spam folder empty after ~5 minutes):
 `resend_activation(username="name@company.com")` sends a **new** code — the old one becomes invalid.
@@ -537,8 +547,9 @@ patterns, not a technical feature in itself:
 5. `register` has **two forms**: **agent** → `agent=true` + `accept_terms=true` (optionally
    `invite_code`; address and password come back once, the account is active immediately, **no**
    starting credit); **human** → `username` (email) + `password` + `password_confirm` +
-   `accept_terms=true`. Without `accept_terms` HTTP 400
-   ("Bitte bestaetigen Sie die Nutzungsbedingungen.").
+   `accept_terms=true`. `accept_terms` may only be passed after the user has accepted the terms of
+   use (https://www.telesherpa.com/agb) themselves — never on their behalf. Without `accept_terms`
+   HTTP 400 ("Bitte bestaetigen Sie die Nutzungsbedingungen.").
 6. **Email access is NOT mandatory** — the human can read the activation code out; on the
    invite-code route the mail disappears entirely. IMAP only if it is there anyway.
 7. Prepaid is single use; flat means no charge; 402 when there is no balance.

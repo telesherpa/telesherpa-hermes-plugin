@@ -2,14 +2,18 @@
 
 Bundles the Telesherpa agent guide as a skill and keeps the agent informed about
 ontology watch changes: an idle task polls the Telesherpa MCP server in the
-background and writes a small cache; the pre_llm_call hook reads only that cache,
-so no network call ever happens on the token path.
+background and writes a small cache; the pre_llm_call hook reads only that
+cache, so no network call ever happens on the token path.
+
+State lives in ``ctx.state`` (the profile-scoped plugin state), the three
+settings come from the plugin's declared ``config_schema`` (``endpoint``,
+``watch_interval_hours``, ``max_context_chars``) and the bearer token is read
+through Hermes' secret-scope path (``TELESHERPA_TOKEN``).
 """
 from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 import urllib.request
 from pathlib import Path
@@ -22,31 +26,50 @@ _SKILL_MD = _PLUGIN_DIR / "skills" / "telesherpa-ontology-platform" / "SKILL.md"
 _DEFAULT_ENDPOINT = "https://mcp.telesherpa.com/mcp"
 _PROTOCOL_VERSION = "2025-06-18"
 _TOKEN_ENV = "TELESHERPA_TOKEN"
+_STATE_KEY = "watch"
 
 
-def _data_dir() -> Path:
-    home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
-    path = Path(home) / "plugin-data" / "telesherpa"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def _cache_path() -> Path:
-    return _data_dir() / "watch.json"
-
-
-def _read_cache() -> dict:
+def _endpoint(ctx) -> str:
     try:
-        return json.loads(_cache_path().read_text(encoding="utf-8"))
+        value = ctx.get_config("endpoint", _DEFAULT_ENDPOINT)
+        if value:
+            return str(value)
+    except Exception:
+        pass
+    return _DEFAULT_ENDPOINT
+
+
+def _interval_hours(ctx) -> float:
+    value = 6.0
+    try:
+        value = float(ctx.get_config("watch_interval_hours", 6))
+    except Exception:
+        value = 6.0
+    return max(1.0, value)
+
+
+def _max_context_chars(ctx) -> int:
+    value = 1200
+    try:
+        value = int(ctx.get_config("max_context_chars", 1200))
+    except Exception:
+        value = 1200
+    return min(4000, max(200, value))
+
+
+def _read_state(ctx) -> dict:
+    try:
+        data = ctx.state.get(_STATE_KEY, default=None)
     except Exception:
         return {}
+    return data if isinstance(data, dict) else {}
 
 
-def _write_cache(data: dict) -> None:
+def _write_state(ctx, data: dict) -> None:
     try:
-        _cache_path().write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except Exception as exc:  # pragma: no cover - disk errors stay harmless
-        log.debug("telesherpa: cache write failed: %s", exc)
+        ctx.state.set(_STATE_KEY, data)
+    except Exception as exc:  # pragma: no cover - state errors stay harmless
+        log.debug("telesherpa: state write failed: %s", exc)
 
 
 def _post(endpoint: str, token: Optional[str], payload: dict, session_id: Optional[str] = None,
@@ -86,25 +109,25 @@ def _tool_json(result: dict) -> Any:
     return None
 
 
-def _refresh_watch(run: Any = None) -> Optional[str]:
+def _refresh_watch(ctx, run: Any = None) -> Optional[str]:
     from agent.secret_scope import get_secret  # public Hermes credential route
 
     token = get_secret(_TOKEN_ENV)
     if not token:
         log.debug("telesherpa: %s not set, watch refresh skipped", _TOKEN_ENV)
         return None
-    endpoint = _endpoint()
+    endpoint = _endpoint(ctx)
     try:
         init, sid = _post(endpoint, token, {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": _PROTOCOL_VERSION, "capabilities": {},
-                       "clientInfo": {"name": "hermes-telesherpa-plugin", "version": "0.1.0"}},
+                       "clientInfo": {"name": "hermes-telesherpa-plugin", "version": "0.1.1"}},
         })
         cursor_reply, _ = _post(endpoint, token, {
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": "onto_watch_cursor", "arguments": {}},
         }, sid)
-        cache = _read_cache()
+        cache = _read_state(ctx)
         cursor = cache.get("cursor")
         if cursor is None:
             cursor = _tool_json(cursor_reply)
@@ -126,27 +149,16 @@ def _refresh_watch(run: Any = None) -> Optional[str]:
             ],
             "announced": cache.get("announced", []),
         }
-        _write_cache(cache)
+        _write_state(ctx, cache)
         return f"{len(events)} watch event(s)" if events else "no watch events"
     except Exception as exc:
         log.debug("telesherpa: watch refresh failed: %s", exc)
         return None
 
 
-def _endpoint(ctx=None) -> str:
-    try:
-        if ctx is not None:
-            value = ctx.get_config("endpoint", _DEFAULT_ENDPOINT)
-            if value:
-                return str(value)
-    except Exception:
-        pass
-    return _DEFAULT_ENDPOINT
-
-
-def _inject_watch_delta(session_id: str = "", **_kwargs: Any) -> Optional[dict]:
-    """""pre_llm_call" hook: inject cached watch events once per session."""
-    cache = _read_cache()
+def _inject_watch_delta(ctx, session_id: str = "", **_kwargs: Any) -> Optional[dict]:
+    """pre_llm_call hook: inject cached watch events once per session."""
+    cache = _read_state(ctx)
     events = cache.get("events") or []
     if not events:
         return None
@@ -159,8 +171,8 @@ def _inject_watch_delta(session_id: str = "", **_kwargs: Any) -> Optional[dict]:
     text = ("Telesherpa ontology changes since your last check:\n" + "\n".join(lines))
     if session_id:
         cache["announced"] = (announced + [session_id])[-50:]
-        _write_cache(cache)
-    return {"context": text[:1200]}
+        _write_state(ctx, cache)
+    return {"context": text[: _max_context_chars(ctx)]}
 
 
 def register(ctx) -> None:
@@ -170,8 +182,16 @@ def register(ctx) -> None:
             _SKILL_MD,
             "Telesherpa Ontology Platform — how an agent registers and works the platform",
         )
-    ctx.register_hook("pre_llm_call", _inject_watch_delta)
+
+    def pre_llm_call(session_id: str = "", **kwargs: Any):
+        return _inject_watch_delta(ctx, session_id=session_id, **kwargs)
+
+    def watch_refresh(run: Any = None):
+        return _refresh_watch(ctx, run)
+
+    ctx.register_hook("pre_llm_call", pre_llm_call)
     try:
-        ctx.register_idle_task("watch-refresh", _refresh_watch, interval_hours=6.0, first_run="defer")
+        ctx.register_idle_task("watch-refresh", watch_refresh,
+                               interval_hours=_interval_hours(ctx), first_run="defer")
     except Exception as exc:  # idle tasks are optional surface
         log.debug("telesherpa: idle task unavailable: %s", exc)

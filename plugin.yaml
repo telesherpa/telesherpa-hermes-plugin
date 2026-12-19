@@ -1,5 +1,5 @@
 name: telesherpa
-version: 0.1.0
+version: 0.1.1
 kind: standalone
 description: "Telesherpa ontology platform for AI agents: bundles the Telesherpa agent guide and feeds ontology watch changes into the agent's context."
 author: Telesherpa GmbH
@@ -12,7 +12,10 @@ tags:
   - mcp
 requires_hermes: ">=1.0.0"
 requires_env:
-  - TELESHERPA_TOKEN
+  - name: TELESHERPA_TOKEN
+    description: "Bearer token of your Telesherpa account (read from your Hermes environment / secret scope)."
+    url: "https://www.telesherpa.com"
+    secret: true
 hooks:
   - pre_llm_call
 provides_tools: []
