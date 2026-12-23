@@ -1,5 +1,5 @@
 name: telesherpa
-version: 0.1.1
+version: 0.1.2
 kind: standalone
 description: "Telesherpa ontology platform for AI agents: bundles the Telesherpa agent guide and feeds ontology watch changes into the agent's context."
 author: Telesherpa GmbH
